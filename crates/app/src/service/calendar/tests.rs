@@ -1337,6 +1337,7 @@ fn a_week_two_years_ahead_shows_the_events_of_a_caldav_account() {
         port: 993,
         security: Security::Tls,
         user: USER.into(),
+        smtp_user: None,
     });
     account.calendar = Some(ServiceConfig::new(
         CalendarBackend::CalDav {

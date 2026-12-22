@@ -87,6 +87,7 @@ pub(crate) fn profile_settings(profile: &Profile, address: &str) -> ImapSettings
         imap: server(imap),
         smtp: server(smtp),
         user: address.to_owned(),
+        smtp_user: None,
         sent_copy: !profile.smtp_saves_sent,
     }
 }

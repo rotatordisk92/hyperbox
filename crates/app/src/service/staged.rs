@@ -199,6 +199,7 @@ impl Fix {
                     imap: tls("imap.fastmail.com", 993),
                     smtp: tls("smtp.fastmail.com", 465),
                     user: "sam@example.net".into(),
+                    smtp_user: None,
                     sent_copy: true,
                 };
                 super::password_account(
@@ -220,6 +221,7 @@ impl Fix {
                     imap: starttls(1143),
                     smtp: starttls(1025),
                     user: "me@proton.me".into(),
+                    smtp_user: None,
                     sent_copy: false,
                 };
                 let mut account = super::password_account(

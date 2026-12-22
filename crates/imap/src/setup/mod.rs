@@ -7,7 +7,7 @@ mod check;
 
 pub use bridge::{BridgeCertificate, bridge_certificate, check_bridge};
 pub use check::{
-    CHECK_TIMEOUT, CertificateReason, Checked, Problem, ProblemKind, Side, check, check_with_roots,
+    CHECK_TIMEOUT, CertificateReason, Checked, Problem, ProblemKind, Side, check, check_relay, check_with_roots,
 };
 
 use hyperbox_core::contract::model::{Endpoint, Security as Encryption};
@@ -42,6 +42,7 @@ pub fn proposal(found: &Found) -> Option<Proposal> {
             imap: server(mail),
             smtp: server(submit),
             user: mail.user.clone(),
+            smtp_user: None,
             sent_copy: !found.profile.is_some_and(|p| p.smtp_saves_sent),
         },
         fallback_user,
@@ -61,6 +62,7 @@ pub fn gmail_settings(address: &str) -> ImapSettings {
         imap: server(imap),
         smtp: server(smtp),
         user: address.to_owned(),
+        smtp_user: None,
         sent_copy: !GOOGLE.smtp_saves_sent,
     }
 }
@@ -260,6 +262,7 @@ mod tests {
                 imap,
                 smtp,
                 user: address,
+                smtp_user: None,
                 sent_copy,
             };
             assert_eq!(found.settings, expected, "{domain}");

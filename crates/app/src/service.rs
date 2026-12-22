@@ -389,6 +389,7 @@ impl Service {
                 engine.remove_account(account.id).await?;
                 for kind in [
                     SecretKind::Password,
+                    SecretKind::SmtpPassword,
                     SecretKind::RefreshToken,
                     SecretKind::CalendarRefreshToken,
                     SecretKind::CalendarWriteRefreshToken,
@@ -458,9 +459,15 @@ impl Service {
         profile: ProfileId,
         settings: ImapSettings,
         password: String,
+        smtp_password: Option<String>,
         calendar: Option<NewCalendar>,
         certificate: Option<bridge::Trusted>,
     ) -> Result<Account> {
+        // A relay login without its password would never send: one SMTP sign-in for both.
+        let mut settings = settings;
+        if smtp_password.is_none() {
+            settings.smtp_user = None;
+        }
         let make = |tone| {
             let mut account = password_account(
                 address.trim().to_owned(),
@@ -478,7 +485,7 @@ impl Service {
             account
         };
         let calendar_password = calendar.as_ref().and_then(|c| c.password.clone());
-        self.add_password_account(make, password, calendar_password)
+        self.add_password_account(make, password, calendar_password, smtp_password)
             .await
     }
 
@@ -507,7 +514,7 @@ impl Service {
             )
         };
         let calendar_password = calendar.as_ref().and_then(|c| c.password.clone());
-        self.add_password_account(make, password, calendar_password)
+        self.add_password_account(make, password, calendar_password, None)
             .await
     }
 
@@ -518,6 +525,7 @@ impl Service {
         make: impl FnOnce(u8) -> Account,
         password: String,
         calendar_password: Option<String>,
+        smtp_password: Option<String>,
     ) -> Result<Account> {
         let secrets = self
             .secrets
@@ -535,6 +543,13 @@ impl Service {
         let stored = match secrets.store(id, SecretKind::Password, &password).await {
             Ok(()) => match &calendar_password {
                 Some(p) => secrets.store(id, SecretKind::CalendarPassword, p).await,
+                None => Ok(()),
+            },
+            Err(e) => Err(e),
+        };
+        let stored = match stored {
+            Ok(()) => match &smtp_password {
+                Some(p) => secrets.store(id, SecretKind::SmtpPassword, p).await,
                 None => Ok(()),
             },
             Err(e) => Err(e),
@@ -596,6 +611,7 @@ impl Service {
             for kind in [
                 SecretKind::Password,
                 SecretKind::CalendarPassword,
+                SecretKind::SmtpPassword,
                 SecretKind::RefreshToken,
                 SecretKind::CalendarRefreshToken,
                 SecretKind::CalendarWriteRefreshToken,
@@ -1266,6 +1282,7 @@ mod tests {
                 security: Security::Tls,
             },
             user: "me@example.com".into(),
+            smtp_user: None,
             sent_copy: true,
         };
         password_account(
@@ -1591,6 +1608,7 @@ mod tests {
                 "app-password".into(),
                 None,
                 None,
+                None,
             ))
             .unwrap();
         before.runtime.block_on(async {
@@ -1636,6 +1654,7 @@ mod tests {
                         ProfileId::Generic,
                         settings,
                         "test".into(),
+                        None,
                         None,
                         None,
                     )
@@ -1691,6 +1710,7 @@ mod tests {
                         ProfileId::Fastmail,
                         settings,
                         "mail-app-password".into(),
+                        None,
                         Some(calendar),
                         None,
                     )
@@ -1759,6 +1779,7 @@ mod tests {
                     "app-password".into(),
                     None,
                     None,
+                    None,
                 ))
                 .unwrap()
         };
@@ -1807,6 +1828,7 @@ mod tests {
                     ProfileId::Generic,
                     settings.clone(),
                     "app-password".into(),
+                    None,
                     None,
                     None,
                 ))
@@ -1865,6 +1887,7 @@ mod tests {
             "app-password".into(),
             None,
             None,
+            None,
         ));
         assert!(matches!(result, Err(Error::Storage(_))));
         assert!(refused.needs_setup());
@@ -1885,6 +1908,7 @@ mod tests {
                 ProfileId::Fastmail,
                 settings,
                 "app-password".into(),
+                None,
                 None,
                 None,
             ))
@@ -1939,6 +1963,7 @@ mod tests {
                 "pw-a".into(),
                 None,
                 None,
+                None,
             ))
             .unwrap();
         let b = service
@@ -1951,6 +1976,7 @@ mod tests {
                 "pw-b".into(),
                 None,
                 None,
+                None,
             ))
             .unwrap();
         let c = service
@@ -1961,6 +1987,7 @@ mod tests {
                 ProfileId::Generic,
                 settings.clone(),
                 "pw-c".into(),
+                None,
                 None,
                 None,
             ))
@@ -2019,6 +2046,7 @@ mod tests {
                 ProfileId::Generic,
                 settings,
                 "pw-d".into(),
+                None,
                 None,
                 None,
             ))

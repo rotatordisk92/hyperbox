@@ -454,7 +454,7 @@ Window {
     function addSoakAccounts() {
         for (const a of soakOptions?.accounts ?? [])
             AccountSetup.save(JSON.stringify({ address: a.address, name: a.name, settings: a.settings, profile: "generic",
-                                               certificate: { fingerprint: a.fingerprint } }), a.password, "")
+                                               certificate: { fingerprint: a.fingerprint } }), a.password, "", "")
     }
 
     // A two-finger touchpad swipe over the reader through Qt's platform input (WheelInput), one

@@ -222,6 +222,11 @@ Rectangle {
     property int smtpPort: 465
     property string smtpSecurity: "tls"
     property bool sentCopy: true
+    // An outgoing server with a sign-in of its own (a relay such as SMTP2GO): empty = the same
+    // user name and password as incoming.
+    property string smtpUser: ""
+    property string smtpPassword: ""
+    readonly property bool smtpOwnLogin: smtpUser.trim() !== "" && smtpUser.trim() !== user.trim()
 
     // ---- Accounts from other mail apps (artboard MoveIn, docs/adr/0027) ----
 
@@ -745,6 +750,7 @@ Rectangle {
         if (step === "importSignIn") return importKind !== "imap" || password !== ""
         if (step === "address") return wantsPassword ? password !== "" : result !== "" || AccountSetup.isAddress(address)
         if (step === "manual") return password !== "" && imapHost.trim() !== "" && smtpHost.trim() !== "" && user.trim() !== ""
+                                      && (!smtpOwnLogin || smtpPassword !== "")
         if (step === "gmailPassword") return AccountSetup.isAddress(address) && appPasswordValid
         if (step === "proton" && bridge === "password") return password !== ""
         if (step === "calendar") return calendarKind === "password" ? calendarPassword !== ""
@@ -975,6 +981,7 @@ Rectangle {
         smtpSecurity = s.smtp.security
         smtpPort = s.smtp.port
         sentCopy = s.sent_copy
+        smtpUser = s.smtp_user ?? ""
     }
 
     function settings() {
@@ -983,6 +990,7 @@ Rectangle {
             imap: server(imapHost, imapPort, imapSecurity),
             smtp: server(smtpHost, smtpPort, smtpSecurity),
             user: user.trim(),
+            smtp_user: smtpOwnLogin ? smtpUser.trim() : null,
             sent_copy: sentCopy
         }
     }
@@ -1006,10 +1014,12 @@ Rectangle {
         problem = null
         checkStep = step
         busy = "imap"
-        AccountSetup.check(JSON.stringify(checkRequest()), sentPassword())
+        AccountSetup.check(JSON.stringify(checkRequest()), sentPassword(), sentSmtpPassword())
     }
     // Google shows an app password in four groups: the spaces are not part of it.
     function sentPassword() { return checkStep === "gmailPassword" ? appPasswordText : password }
+    // The outgoing server's own password, only with its own user name, typed by hand.
+    function sentSmtpPassword() { return checkStep === "manual" && smtpOwnLogin ? smtpPassword : "" }
     // What AccountSetup.check gets: the settings, Bridge's certificate the person trusted, and
     // the JMAP server found, tried first (not after the person typed servers by hand).
     function checkRequest() {
@@ -1032,7 +1042,8 @@ Rectangle {
     function save() {
         problem = null
         busy = "saving"
-        AccountSetup.save(JSON.stringify(saveRequest()), sentPassword(), calendar && calendar.own ? calendarPassword : "")
+        AccountSetup.save(JSON.stringify(saveRequest()), sentPassword(), calendar && calendar.own ? calendarPassword : "",
+                          checked.settings.smtp_user ? sentSmtpPassword() : "")
     }
 
     // The mail check passed: the calendar next (in place, with the checks), then the save.
@@ -2532,10 +2543,26 @@ Rectangle {
                         : qsTr("%1 has no complete server settings for this account. Fill in the missing values.").arg(root.importApp)
                 }
 
-                // ImapCustom: each server with its port (92 px) and its security, then the
-                // user name.
-                GridLayout {
+                // ImapCustom: two light cards, Incoming (IMAP) then Outgoing (SMTP). Each has its
+                // server with its port (92 px), its security, its user name and its password. The
+                // outgoing login is for a relay that sends for this mailbox (SMTP2GO, Mailgun, SES);
+                // empty = the same as incoming.
+                Rectangle {
                     visible: root.shownView === "manual"
+                    Layout.fillWidth: true
+                    implicitHeight: imapCard.implicitHeight + 32
+                    color: "transparent"
+                    border.color: Theme.line
+                    radius: Theme.radiusMd
+                ColumnLayout {
+                    id: imapCard
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 14
+                Label {
+                    text: qsTr("Incoming mail (IMAP)")
+                    style: Theme.text.labelSm
+                }
+                GridLayout {
                     Layout.fillWidth: true
                     columns: 2
                     columnSpacing: 12
@@ -2568,6 +2595,49 @@ Rectangle {
                         onActivated: v => root.imapSecurity = v
                     }
                     TextField {
+                        Layout.columnSpan: 2
+                        Layout.fillWidth: true
+                        label: qsTr("User name")
+                        readOnly: root.working || root.connected
+                        text: root.user
+                        onTextChanged: root.user = text
+                    }
+                    TextField {
+                        id: imapPasswordField
+                        Layout.columnSpan: 2
+                        Layout.fillWidth: true
+                        label: qsTr("Password")
+                        icon: "lock"
+                        echoMode: TextInput.Password
+                        readOnly: root.working || root.connected
+                        error: root.passwordError
+                        text: root.password
+                        onTextChanged: root.password = text
+                    }
+                }
+                }
+                }
+                Rectangle {
+                    visible: root.shownView === "manual"
+                    Layout.fillWidth: true
+                    implicitHeight: smtpCard.implicitHeight + 32
+                    color: "transparent"
+                    border.color: Theme.line
+                    radius: Theme.radiusMd
+                ColumnLayout {
+                    id: smtpCard
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 14
+                Label {
+                    text: qsTr("Outgoing mail (SMTP)")
+                    style: Theme.text.labelSm
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 12
+                    rowSpacing: 14
+                    TextField {
                         id: smtpHostField
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignTop
@@ -2595,13 +2665,28 @@ Rectangle {
                         onActivated: v => root.smtpSecurity = v
                     }
                     TextField {
+                        id: smtpUserField
                         Layout.columnSpan: 2
                         Layout.fillWidth: true
-                        label: qsTr("User name")
+                        label: qsTr("User name (only if different)")
                         readOnly: root.working || root.connected
-                        text: root.user
-                        onTextChanged: root.user = text
+                        text: root.smtpUser
+                        onTextChanged: root.smtpUser = text
                     }
+                    TextField {
+                        id: smtpPasswordField
+                        visible: root.smtpOwnLogin
+                        Layout.columnSpan: 2
+                        Layout.fillWidth: true
+                        label: qsTr("Password")
+                        icon: "lock"
+                        echoMode: TextInput.Password
+                        readOnly: root.working || root.connected
+                        text: root.smtpPassword
+                        onTextChanged: root.smtpPassword = text
+                    }
+                }
+                }
                 }
 
                 // While the Google sign-in is off: why Gmail asks for an app password.
@@ -2650,7 +2735,7 @@ Rectangle {
                 }
                 TextField {
                     id: passwordField
-                    visible: root.shownView === "password" || root.shownView === "manual" || root.shownView === "gmailPassword"
+                    visible: root.shownView === "password" || root.shownView === "gmailPassword"
                         || (root.shownView === "importSignIn" && root.importKind === "imap")
                     Layout.fillWidth: true
                     label: root.preset !== "" || root.shownView === "gmailPassword" ? qsTr("App password") : qsTr("Password")

@@ -210,6 +210,10 @@ pub enum CredentialRef {
     Password,
     /// A password for the calendar only (a Fastmail app password is scoped to one service).
     CalendarPassword,
+    /// A password for sending only: the SMTP server (a relay such as SMTP2GO, Mailgun, SES)
+    /// has a login of its own, other than the IMAP one. `Endpoint::user` of the submit service
+    /// is its login name.
+    SmtpPassword,
     #[serde(rename = "oauth")]
     OAuth { grant: GrantId },
     /// The secret of the mail service (Microsoft: one refresh token for mail and calendar).

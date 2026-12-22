@@ -94,7 +94,7 @@ pub async fn check_bridge(
     }
     let pin = CertPin::new(Some(trusted));
     let tls = || Ok((pinned_tls(Arc::clone(&pin)), Refusal::default()));
-    check_with_tls(settings, None, password, &tls, started).await
+    check_with_tls(settings, None, password, None, &tls, started).await
 }
 
 /// Keeps the certificate whose key signed the handshake; checks nothing else. Only the probe

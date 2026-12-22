@@ -64,9 +64,16 @@ pub mod qobject {
         /// Tests `request` (`{settings, fallback_user, certificate}`) with the password: the
         /// keyring, then IMAP, then SMTP. With `certificate` (Proton Mail Bridge, the
         /// fingerprint the person trusted), both servers accept only that certificate. Answers
-        /// with `stage` per server, then `checked`.
+        /// with `stage` per server, then `checked`. `smtp_password` is empty unless
+        /// `settings.smtp_user` names an SMTP login of its own (a relay): SMTP then signs in
+        /// with that login and this password.
         #[qinvokable]
-        fn check(self: Pin<&mut AccountSetup>, request: &QString, password: &QString);
+        fn check(
+            self: Pin<&mut AccountSetup>,
+            request: &QString,
+            password: &QString,
+            smtp_password: &QString,
+        );
 
         /// Reads the certificate of Proton Mail Bridge on this computer, with no sign-in
         /// (`settings`: the IMAP and SMTP settings of the Proton profile). Answers with
@@ -116,13 +123,15 @@ pub mod qobject {
         /// passed check; `calendar` is `{home_set, discovered}` from `calendarFound`, or null;
         /// `certificate` is the Bridge fingerprint the check accepted, or null) and
         /// starts syncing it. `calendar_password` is empty when the mail password opens the
-        /// calendar. Answers with `saved`.
+        /// calendar. `smtp_password` is empty unless `settings.smtp_user` is set. Answers with
+        /// `saved`.
         #[qinvokable]
         fn save(
             self: Pin<&mut AccountSetup>,
             request: &QString,
             password: &QString,
             calendar_password: &QString,
+            smtp_password: &QString,
         );
 
         #[qsignal]
@@ -430,7 +439,12 @@ impl qobject::AccountSetup {
         });
     }
 
-    fn check(mut self: Pin<&mut Self>, request: &QString, password: &QString) {
+    fn check(
+        mut self: Pin<&mut Self>,
+        request: &QString,
+        password: &QString,
+        smtp_password: &QString,
+    ) {
         let run = self.as_mut().next_run();
         let request: Request = match serde_json::from_str(&request.to_string()) {
             Ok(r) => r,
@@ -446,6 +460,7 @@ impl qobject::AccountSetup {
             return;
         }
         let password = secret(password);
+        let smtp_password = secret(smtp_password);
         let qt = self.qt_thread();
         s.spawn(async move {
             let answer = |json: Value| {
@@ -495,6 +510,10 @@ impl qobject::AccountSetup {
             }
             let fallback = request.fallback_user.as_deref();
             let result = match request.certificate() {
+                Ok(None) if request.settings.smtp_user.is_some() && !smtp_password.is_empty() => {
+                    setup::check_relay(&request.settings, fallback, &password, &smtp_password, stage)
+                        .await
+                }
                 Ok(None) => setup::check(&request.settings, fallback, &password, stage).await,
                 Ok(Some(trusted)) => {
                     let fingerprint = trusted.fingerprint;
@@ -577,6 +596,7 @@ impl qobject::AccountSetup {
         request: &QString,
         password: &QString,
         calendar_password: &QString,
+        smtp_password: &QString,
     ) {
         let qt = self.qt_thread();
         let request: Request = match serde_json::from_str(&request.to_string()) {
@@ -588,6 +608,7 @@ impl qobject::AccountSetup {
         };
         let password = secret(password);
         let calendar_password = secret(calendar_password);
+        let smtp_password = secret(smtp_password);
         let s = service();
         s.spawn(async move {
             let Ok(certificate) = request.certificate() else {
@@ -623,6 +644,7 @@ impl qobject::AccountSetup {
                         profile,
                         settings,
                         password,
+                        (!smtp_password.is_empty()).then_some(smtp_password),
                         calendar,
                         certificate,
                     )
@@ -1018,6 +1040,7 @@ pub(crate) fn found_json(address: &str, found: Option<Found>) -> Value {
                 imap: suggested("imap", 993),
                 smtp: suggested("smtp", 465),
                 user: address.to_owned(),
+                smtp_user: None,
                 sent_copy: true,
             };
             let verified = jmap.is_some() && found.as_ref().is_some_and(|f| f.verified);

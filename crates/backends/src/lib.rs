@@ -196,8 +196,17 @@ impl Backends {
                     })),
                     Some(sasl) => Credentials::OAuth(tokens(), sasl),
                 };
+                // A relay with its own login gets its own password; IMAP keeps the Account's.
+                let submit_credentials = match (&settings.smtp_user, sign_in) {
+                    (Some(_), SignIn::Password) => Credentials::Password(Arc::new(KeyringPassword {
+                        secrets: Arc::clone(&secrets),
+                        account: account.id,
+                        kind: SecretKind::SmtpPassword,
+                    })),
+                    _ => credentials.clone(),
+                };
                 let pins = self.pins(account, &settings);
-                let mut smtp = SmtpSubmission::new(&settings, credentials.clone())
+                let mut smtp = SmtpSubmission::new(&settings, submit_credentials)
                     .with_envelope_sender(&account.address);
                 if let Some(pins) = &pins {
                     smtp = smtp.with_pin(Arc::clone(pins.get(Pinned::Submit)));
@@ -663,7 +672,11 @@ enum CalDavSecret {
 impl Plan {
     fn of(account: &Account) -> Result<Self> {
         let sign_in = SignIn::of(account.profile, &account.mail.credential)?;
-        if SignIn::of(account.profile, &account.submit.credential)? != sign_in {
+        // A password Account may send through a relay with a login of its own (`SmtpPassword`).
+        let relay = sign_in == SignIn::Password
+            && account.submit.credential == CredentialRef::SmtpPassword
+            && matches!(account.submit.backend, SubmitBackend::Smtp(_));
+        if !relay && SignIn::of(account.profile, &account.submit.credential)? != sign_in {
             return Err(Error::Invalid(
                 "This account reads and sends with two different sign-ins.".into(),
             ));
@@ -814,7 +827,7 @@ impl SignIn {
     }
 }
 
-/// An Account's password (`Password` or `CalendarPassword`), read from the keyring at each
+/// An Account's password (`Password`, `CalendarPassword` or `SmtpPassword`), read from the keyring at each
 /// sign-in and never kept.
 struct KeyringPassword {
     secrets: Arc<dyn Secrets>,
@@ -831,6 +844,9 @@ impl KeyringPassword {
                 Error::Auth(match self.kind {
                     SecretKind::CalendarPassword => {
                         "No calendar password is saved for this account.".into()
+                    }
+                    SecretKind::SmtpPassword => {
+                        "No sending (SMTP) password is saved for this account.".into()
                     }
                     _ => "No password is saved for this account.".into(),
                 })

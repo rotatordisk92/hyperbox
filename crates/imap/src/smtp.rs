@@ -49,7 +49,7 @@ impl SmtpSubmission {
     ) -> Self {
         Self {
             server: settings.smtp.clone(),
-            user: settings.user.clone(),
+            user: settings.smtp_login().to_owned(),
             credentials,
             tls,
             saves_sent: !settings.sent_copy,

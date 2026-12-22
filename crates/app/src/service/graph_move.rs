@@ -205,6 +205,7 @@ mod tests {
                     "pw-ms".into(),
                     None,
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -215,6 +216,7 @@ mod tests {
                     ProfileId::Generic,
                     settings,
                     "pw-other".into(),
+                    None,
                     None,
                     None,
                 )

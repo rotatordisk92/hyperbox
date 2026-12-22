@@ -101,6 +101,7 @@ fn servers(imap_host: &str, smtp_host: &str, sent_copy: bool) -> ImapSettings {
             security: hyperbox_imap::Security::StartTls,
         },
         user: ADDRESS.into(),
+        smtp_user: None,
         sent_copy,
     }
 }
@@ -351,6 +352,7 @@ fn microsoft_over_imap_uses_only_microsofts_servers_and_the_records_sent_copy_ru
                         imap: imap.clone(),
                         smtp: server(smtp_host, 587, hyperbox_imap::Security::StartTls),
                         user: address.into(),
+                        smtp_user: None,
                         sent_copy: false,
                     },
                     sign_in: SignIn::Microsoft,
@@ -1363,6 +1365,7 @@ fn fastmail_oauth_opens_only_fastmails_servers_with_one_token() {
                     security: hyperbox_imap::Security::Tls,
                 },
                 user: ADDRESS.into(),
+                smtp_user: None,
                 sent_copy: false,
             },
             sign_in: SignIn::Fastmail,

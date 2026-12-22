@@ -27,8 +27,13 @@ use serde::{Deserialize, Serialize};
 pub struct ImapSettings {
     pub imap: Server,
     pub smtp: Server,
-    /// The login name on both servers.
+    /// The login name on IMAP, and on SMTP unless `smtp_user` names another.
     pub user: String,
+    /// The SMTP server's own login name, when it is not `user`: a relay (SMTP2GO, Mailgun,
+    /// SES) that sends for a mailbox read elsewhere. Its password is the Account's
+    /// `SmtpPassword`; without it, SMTP signs in as `user` with the Account's password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smtp_user: Option<String>,
     /// The engine saves a copy of each sent Message in Sent (IMAP APPEND). False when the SMTP
     /// server saves its own copy (Gmail), else every sent Message shows twice. An Account keeps
     /// it as `Smtp::saves_sent` (the opposite value) in its submit service.
@@ -84,36 +89,52 @@ impl ImapSettings {
                 },
             })
         };
+        let smtp_user = (account.submit.credential == CredentialRef::SmtpPassword)
+            .then(|| smtp.endpoint.user.clone());
         Ok(ImapSettings {
             imap: server(imap)?,
             smtp: server(&smtp.endpoint)?,
             user: imap.user.clone(),
+            smtp_user,
             sent_copy: !smtp.saves_sent,
         })
     }
 
-    /// The typed IMAP and SMTP services of these settings, both opened by `credential`.
+    /// The login name on the SMTP server.
+    pub fn smtp_login(&self) -> &str {
+        self.smtp_user.as_deref().unwrap_or(&self.user)
+    }
+
+    /// The typed IMAP and SMTP services of these settings, both opened by `credential`; with
+    /// a `smtp_user`, SMTP is opened by the `SmtpPassword` instead.
     pub fn services(
         &self,
         credential: CredentialRef,
     ) -> (ServiceConfig<MailBackend>, ServiceConfig<SubmitBackend>) {
-        let endpoint = |server: &Server| Endpoint {
+        let endpoint = |server: &Server, user: &str| Endpoint {
             host: server.host.clone(),
             port: server.port,
             security: match server.security {
                 Security::Tls => model::Security::Tls,
                 Security::StartTls => model::Security::StartTls,
             },
-            user: self.user.clone(),
+            user: user.to_owned(),
+        };
+        let submit_credential = match (&self.smtp_user, &credential) {
+            (Some(_), CredentialRef::Password) => CredentialRef::SmtpPassword,
+            _ => credential.clone(),
         };
         (
-            ServiceConfig::new(MailBackend::Imap(endpoint(&self.imap)), credential.clone()),
+            ServiceConfig::new(
+                MailBackend::Imap(endpoint(&self.imap, &self.user)),
+                credential,
+            ),
             ServiceConfig::new(
                 SubmitBackend::Smtp(Smtp {
-                    endpoint: endpoint(&self.smtp),
+                    endpoint: endpoint(&self.smtp, self.smtp_login()),
                     saves_sent: !self.sent_copy,
                 }),
-                credential,
+                submit_credential,
             ),
         )
     }
@@ -268,6 +289,7 @@ mod tests {
                 security: Security::StartTls,
             },
             user: "lina@example.com".into(),
+            smtp_user: None,
             sent_copy,
         }
     }

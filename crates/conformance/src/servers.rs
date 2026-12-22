@@ -94,6 +94,7 @@ pub fn settings(imap: (SocketAddr, Mode), smtp: (SocketAddr, Mode)) -> ImapSetti
         imap: server(imap.0, imap.1),
         smtp: server(smtp.0, smtp.1),
         user: crate::imap::USER.into(),
+        smtp_user: None,
         sent_copy: true,
     }
 }

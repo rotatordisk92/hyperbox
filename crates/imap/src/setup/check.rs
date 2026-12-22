@@ -23,7 +23,7 @@ use crate::smtp;
 
 /// The longest the whole test takes (journey spec F5); then the server that did not answer
 /// is [`ProblemKind::CannotConnect`].
-pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The server a [`Problem`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +95,29 @@ pub async fn check(
     check_with_roots(settings, fallback_user, password, roots, started).await
 }
 
+/// [`check`] for an SMTP server with a login of its own (`settings.smtp_user`, a relay such as
+/// SMTP2GO): IMAP signs in with `password`, SMTP as `smtp_user` with `smtp_password`.
+pub async fn check_relay(
+    settings: &ImapSettings,
+    fallback_user: Option<&str>,
+    password: &str,
+    smtp_password: &str,
+    started: impl FnMut(Side),
+) -> Result<Checked, Problem> {
+    let roots = Arc::new(RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    });
+    check_with_tls(
+        settings,
+        fallback_user,
+        password,
+        Some(smtp_password),
+        &|| noting_tls(&roots),
+        started,
+    )
+    .await
+}
+
 /// [`check`] with other root certificates (a private CA; the tests' certificate).
 pub async fn check_with_roots(
     settings: &ImapSettings,
@@ -108,6 +131,7 @@ pub async fn check_with_roots(
         settings,
         fallback_user,
         password,
+        None,
         &|| noting_tls(&roots),
         started,
     )
@@ -123,6 +147,7 @@ pub(super) async fn check_with_tls(
     settings: &ImapSettings,
     fallback_user: Option<&str>,
     password: &str,
+    smtp_password: Option<&str>,
     tls: MakeTls<'_>,
     mut started: impl FnMut(Side),
 ) -> Result<Checked, Problem> {
@@ -131,7 +156,17 @@ pub(super) async fn check_with_tls(
     let read = timeout_at(deadline, check_imap(settings, fallback_user, password, tls)).await;
     let (mut checked, user) = settle(Side::Imap, read)?;
     started(Side::Smtp);
-    let send = timeout_at(deadline, check_smtp(&settings.smtp, &user, password, tls)).await;
+    // A relay signs in with its own login and password; else SMTP takes the IMAP login that
+    // worked.
+    let (smtp_user, smtp_password) = match (&settings.smtp_user, smtp_password) {
+        (Some(relay), Some(p)) => (relay.as_str(), p),
+        _ => (user.as_str(), password),
+    };
+    let send = timeout_at(
+        deadline,
+        check_smtp(&settings.smtp, smtp_user, smtp_password, tls),
+    )
+    .await;
     settle(Side::Smtp, send)?;
     checked.settings.user = user;
     Ok(checked)
@@ -200,7 +235,7 @@ async fn check_imap(
         });
         let checked = Checked {
             settings: ImapSettings {
-                sent_copy: settings.sent_copy && !session.has("X-GM-EXT-1"),
+                sent_copy: sent_copy(settings, session.has("X-GM-EXT-1")),
                 ..settings.clone()
             },
             can_move: session.has("MOVE") || session.has("UIDPLUS"),
@@ -209,6 +244,20 @@ async fn check_imap(
         return Ok((checked, user.to_owned()));
     }
     Err(problem(last))
+}
+
+/// Whether Hyperbox must append the Sent copy itself. Gmail's SMTP saves its own copy, so a
+/// Gmail mailbox that also sends through Gmail needs none; any other SMTP server (a relay that
+/// sends a custom domain's mail, with DKIM for that domain) saves nothing in the mailbox, so
+/// Hyperbox appends the copy, as Thunderbird does.
+fn sent_copy(settings: &ImapSettings, gmail_imap: bool) -> bool {
+    let gmail_smtp = ["smtp.gmail.com", "smtp.googlemail.com"]
+        .iter()
+        .any(|h| settings.smtp.host.eq_ignore_ascii_case(h));
+    if settings.smtp_user.is_some() || (gmail_imap && !gmail_smtp) {
+        return true;
+    }
+    settings.sent_copy && !gmail_imap
 }
 
 async fn check_smtp(
