@@ -1,0 +1,151 @@
+# Test build of the smtp-login branch for Windows x86_64 only, on GitHub's runners: the Windows
+# job of release.yml without the release, the signing and the update feed.
+name: test-build-windows
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+jobs:
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-pc-windows-msvc
+    name: build (windows-${{ matrix.arch }})
+    runs-on: ${{ vars.RUNNER_WINDOWS || vars.RUNNER_X64 || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    env:
+      VERSION: 0.0.1-smtplogin
+      # A test build: it never replaces itself with an official release.
+      HYPERBOX_DISABLE_AUTOUPDATE: "1"
+      HYPERBOX_UPDATE_EXPLANATION: "Test build of the smtp-login branch: no updates."
+      # sccache keeps compiled Rust and the clang-cl C++ in the GitHub Actions cache, as in the
+      # Linux build: a cold compile took 27 min (2026-12-17).
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_BUILD_RUSTC_WRAPPER: sccache
+      RUSTC_WRAPPER: sccache
+    steps:
+      - uses: actions/checkout@v4
+      # The self-hosted runner keeps the target folder (outside the checkout, which the checkout
+      # cleans) and sccache's local cache between runs, as the Mac mini does. Its sccache server
+      # has a port of its own: on the default port, a server that another user (root) started
+      # would compile the job's code as that user.
+      - name: The self-hosted runner's caches
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "SCCACHE_GHA_ENABLED=false" >> "$GITHUB_ENV"
+          echo "SCCACHE_SERVER_PORT=4237" >> "$GITHUB_ENV"
+          echo "SCCACHE_CACHE_SIZE=10G" >> "$GITHUB_ENV"
+          # vpk's work folder (/tmp/velopack) and mktemp go in the job's temp folder: another user's
+          # /tmp/velopack stopped the pack, and the runner cleans its temp folder after each job.
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          # The disk is shared with other work: the target folder of another Qt version goes, and
+          # this one goes when it grows past 30 GB (cargo keeps every old build) or when the disk
+          # has less than 40 GB free. sccache then fills it again in a few minutes.
+          target=$HOME/hyperbox-target/windows-qt-6.12.0
+          mkdir -p "$HOME/hyperbox-target"
+          find "$HOME/hyperbox-target" -mindepth 1 -maxdepth 1 ! -path "$target" -exec rm -rf {} +
+          if [ -d "$target" ]; then
+            used=$(du -s --block-size=1G "$target" | cut -f1)
+            free=$(df --output=avail --block-size=1G "$HOME" | tail -1 | tr -d ' ')
+            if [ "$used" -gt 30 ] || [ "$free" -lt 40 ]; then
+              echo "removing the target folder ($used GB; $free GB free on the disk)"
+              rm -rf "$target"
+            fi
+          fi
+          echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
+          df -h "$HOME" | tail -1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.arch }}
+          cache-targets: false
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.21.0"
+      # cargo-xwin's MSVC CRT and Windows SDK: the download from Microsoft took 15 min
+      # (2026-12-17). A new key downloads them again. A self-hosted runner keeps the folder, and
+      # needs no copy in GitHub's cache (10 GB for the repo, which sccache uses too).
+      - name: MSVC CRT and Windows SDK (cache)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cargo-xwin
+          key: cargo-xwin-1
+      # The build tools (moc, rcc, qmlcachegen, qsb) come from the Linux Qt of the same version.
+      - name: Qt for Linux (the build tools)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.12.0
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtshadertools
+          cache: true
+          # Qt's system libraries come with apt and sudo; the self-hosted runner has them and no sudo.
+          install-deps: ${{ runner.environment == 'github-hosted' }}
+      - name: Tools
+        run: |
+          # The self-hosted runner has them (from other packages: llvm-21, 7zip) and no sudo. The
+          # LLVM tools are in clang's folder, which env.sh puts on PATH.
+          llvm=$(dirname "$(realpath "$(command -v clang || echo /none)")")
+          missing=no
+          for tool in lld-link 7z osslsigncode "$llvm/llvm-readobj"; do
+            command -v "$tool" >/dev/null || missing=yes
+          done
+          if [ "$missing" = yes ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld llvm p7zip-full osslsigncode
+          fi
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-xwin
+      # vpk 1.3.39-g8d2844f runs on the .NET 10 runtime. It goes in the tool cache: the
+      # self-hosted runner cannot write /usr/share/dotnet, and keeps it there.
+      - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+      - name: vpk
+        run: |
+          # update installs it, or keeps the self-hosted runner's copy from the last run.
+          dotnet tool update -g vpk --version 1.3.39-g8d2844f
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Qt for Windows (cache)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/qt-win-${{ matrix.arch }}/download
+          key: qt-win-${{ matrix.arch }}-6.12.0-${{ hashFiles('packaging/windows/cross-setup.sh') }}
+      - name: Cross toolchain
+        env:
+          HYPERBOX_WIN_ARCH: ${{ matrix.arch }}
+        run: packaging/windows/cross-setup.sh "$QT_ROOT_DIR" "$HOME/qt-win-$HYPERBOX_WIN_ARCH"
+      - name: Build
+        env:
+          HYPERBOX_VERSION: 0.0.1-smtplogin
+          HYPERBOX_WIN_ARCH: ${{ matrix.arch }}
+        run: CROSS="$HOME/qt-win-$HYPERBOX_WIN_ARCH" packaging/windows/build.sh && sccache --show-stats
+      - name: The release files
+        run: |
+          mkdir files
+          for f in dist/windows/*; do
+            case "$(basename "$f")" in
+              *.nupkg) [[ "$(basename "$f")" == Hyperbox-"$VERSION"-* ]] || continue ;;
+            esac
+            cp "$f" files/
+          done
+          (cd files && sha256sum -- * | tee "../dist/SHA256SUMS-windows-${{ matrix.arch }}")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hyperbox-smtplogin-windows-x86_64
+          path: files/
+          if-no-files-found: error
